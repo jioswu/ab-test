@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>HTTP 压力测试工具</title>
+    <style>
+        :root {
+            --primary-color: #4CAF50;
+            --border-color: #ddd;
+            --bg-color: #f5f5f5;
+        }
+        body { font-family: system-ui, -apple-system, sans-serif; margin: 40px; color: #333; }
+        .container { max-width: 1200px; margin: 0 auto; }
+
+        textarea, input {
+            width: 100%;
+            padding: 10px;
+            margin: 8px 0 16px;
+            border: 1px solid var(--border-color);
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-family: monospace;
+        }
+
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        th, td { border: 1px solid var(--border-color); padding: 12px 8px; font-size: 14px; text-align: left; }
+        th { background: var(--bg-color); font-weight: 600; position: sticky; top: 0; }
+
+        .btn {
+            padding: 10px 20px;
+            margin-right: 8px;
+            cursor: pointer;
+            background-color: var(--primary-color);
+            color: white;
+            border: none;
+            border-radius: 4px;
+            font-weight: 500;
+            transition: opacity 0.2s;
+        }
+        .btn:hover { opacity: 0.9; }
+        .btn:disabled { background-color: #ccc; cursor: not-allowed; }
+        .btn-outline { background-color: white; color: var(--primary-color); border: 1px solid var(--primary-color); }
+
+        .flex { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+        /* 状态码颜色 */
+        .status-success { color: #2e7d32; font-weight: bold; }
+        .status-error { color: #d32f2f; font-weight: bold; }
+
+        .body-content {
+            white-space: pre-wrap;
+            max-height: 150px;
+            overflow-y: auto;
+            background: #fafafa;
+            padding: 8px;
+            border-radius: 4px;
+            font-size: 13px;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>HTTP 压力测试工具</h1>
+
+    <form id="test-form">
+        <label>Curl 命令：</label>
+        <textarea name="curl_text" rows="5" required placeholder="在此粘贴 Chrome 复制的 cURL 命令..."></textarea>
+
+        <div style="display: flex; gap: 20px;">
+            <div style="flex: 1;">
+                <label>总请求数：</label>
+                <input type="number" name="total_request" value="10" min="1" required>
+            </div>
+            <div style="flex: 1;">
+                <label>QPS（每秒并发数）：</label>
+                <input type="number" name="qps" value="5" min="1" required>
+            </div>
+        </div>
+
+        <label>代理列表（可选，每行一个）：</label>
+        <textarea name="proxy_list" rows="3" placeholder="例如: http://127.0.0.1:8888"></textarea>
+
+        <div class="flex">
+            <button type="submit" id="btn-run" class="btn">🚀 运行测试</button>
+            <button type="button" id="btn-export-json" class="btn btn-outline" disabled>📄 导出 JSON</button>
+            <button type="button" id="btn-export-excel" class="btn btn-outline" disabled>📊 导出 Excel</button>
+        </div>
+    </form>
+
+    <div id="result-section" style="margin-top: 40px; display: none;">
+        <h2>测试结果 <span id="task-info" style="font-size: 14px; font-weight: normal; color: #666;"></span></h2>
+        <table id="result-table">
+            <thead>
+            <tr>
+                <th width="5%">#</th>
+                <th width="10%">状态码</th>
+                <th width="15%">耗时</th>
+                <th width="50%">响应体</th>
+                <th width="20%">错误信息</th>
+            </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+    const form = document.getElementById('test-form');
+    const resultTableBody = document.querySelector('#result-table tbody');
+    const resultSection = document.getElementById('result-section');
+    const btnRun = document.getElementById('btn-run');
+    const btnExportJson = document.getElementById('btn-export-json'); // 新增这行
+    const btnExportExcel = document.getElementById('btn-export-excel');
+    const taskInfoSpan = document.getElementById('task-info');
+
+    let currentTaskId = null; // 用于存储当前任务的 ID
+
+    // HTML 防注入转义函数
+    const escapeHTML = (str) => {
+        if (!str) return '';
+        const div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    };
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        // 1. 重置并锁定 UI 状态
+        btnRun.disabled = true;
+        btnRun.innerText = "⏳ 请求中...";
+        btnExportJson.disabled = true;  // 新增：开始请求时禁用
+        btnExportExcel.disabled = true;
+        resultSection.style.display = 'block';
+        resultTableBody.innerHTML = "<tr><td colspan='5' style='text-align:center; padding: 20px;'>🚀 压测进行中，请耐心等待...</td></tr>";
+        taskInfoSpan.innerText = "";
+        currentTaskId = null;
+
+        // 2. 整理表单数据
+        const formData = new FormData(form);
+        const proxyListRaw = formData.get('proxy_list').split('\n').map(p => p.trim()).filter(p => p);
+        proxyListRaw.forEach(p => formData.append('proxy_list[]', p));
+        formData.delete('proxy_list');
+
+        try {
+            // 3. 发起请求
+            const response = await fetch('/run', {
+                method: 'POST',
+                body: formData
+            });
+
+            // 4. 获取后端分配的 TaskID
+            currentTaskId = response.headers.get('X-Task-ID');
+
+            const data = await response.json();
+
+            if (!response.ok || !Array.isArray(data)) {
+                throw new Error(data.error || '后端发生未知错误');
+            }
+
+            // 5. 渲染结果 (使用 map join 一次性渲染，解决频繁操作 DOM 的性能问题)
+            if (data.length === 0) {
+                resultTableBody.innerHTML = "<tr><td colspan='5' style='text-align:center;'>没有返回任何结果</td></tr>";
+            } else {
+                resultTableBody.innerHTML = data.map(row => {
+                    const statusClass = row.status_code >= 200 && row.status_code < 300 ? 'status-success' : 'status-error';
+                    const statusCodeDisplay = row.status_code === 0 ? '-' : row.status_code;
+                    return `
+                      <tr>
+                        <td>${row.index+1}</td>
+                        <td class="${statusClass}">${statusCodeDisplay}</td>
+                        <td>${escapeHTML(row.duration)}</td>
+                        <td><div class="body-content">${escapeHTML(row.body)}</div></td>
+                        <td class="status-error">${escapeHTML(row.error || '')}</td>
+                      </tr>
+                    `;
+                }).join('');
+
+                // 启用导出按钮
+                if (currentTaskId) {
+                    btnExportExcel.disabled = false;
+                    taskInfoSpan.innerText = `(Task ID: ${currentTaskId})`;
+                }
+                // 启用导出按钮
+                if (currentTaskId) {
+                    btnExportJson.disabled = false;  // 新增：有结果时启用
+                    btnExportExcel.disabled = false;
+                    taskInfoSpan.innerText = `(Task ID: ${currentTaskId})`;
+                }
+            }
+        } catch (error) {
+            resultTableBody.innerHTML = `<tr><td colspan="5" style="color: red; padding: 20px;">❌ 错误：${escapeHTML(error.message)}</td></tr>`;
+        } finally {
+            // 6. 恢复 UI 状态
+            btnRun.disabled = false;
+            btnRun.innerText = "🚀 运行测试";
+        }
+    });
+
+    btnExportExcel.addEventListener('click', () => {
+        if (!currentTaskId) {
+            alert("没有可导出的任务结果，请先运行测试。");
+            return;
+        }
+        // 带上 task_id 请求导出接口
+        window.open(`/export/excel?task_id=${currentTaskId}`, '_blank');
+    });
+
+    btnExportJson.addEventListener('click', () => {
+        if (!currentTaskId) {
+            alert("没有可导出的任务结果，请先运行测试。");
+            return;
+        }
+        // 带上 task_id 请求 JSON 导出接口
+        window.open(`/export/json?task_id=${currentTaskId}`, '_blank');
+    });
+</script>
+</body>
+</html>
